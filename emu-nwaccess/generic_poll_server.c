@@ -704,6 +704,7 @@ static bool generic_poll_server_start(int poll_timeout)
 #endif
     {
         print_socket_error("Error setting socket to not ipv6 only\n");
+        close(server_socket);
         return false;
     }
 #if __STDC__ > 201112L
@@ -746,11 +747,13 @@ static bool generic_poll_server_start(int poll_timeout)
     if (bind_return < 0)
     {
         print_socket_error("Can't bind socket");
+        close(server_socket);
         return false;
     }
     if (listen(server_socket, 1) < 0)
     {
         print_socket_error("Can't listen");
+        close(server_socket);
         return false;
     }
     if (callbacks.server_started != NULL)
@@ -771,8 +774,9 @@ static bool generic_poll_server_start(int poll_timeout)
             {
                 if (clients[i].socket_fd != 0)
                 {
-                    close(clients[i].socket_fd);
-                    clients[i].socket_fd = 0;
+                    SOCKET client_socket = clients[i].socket_fd;
+                    remove_client(client_socket);
+                    close(client_socket);
                 }
             }
             close(server_socket);

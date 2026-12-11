@@ -4,6 +4,9 @@
 #include <memory.h>
 #include <sys/types.h>
 #include <filesystem>
+#include <chrono>
+#include <thread>
+#include <system_error>
 
 #define _WINSOCKAPI_
 
@@ -167,6 +170,8 @@ bool S9xNWAccessInit()
 void S9xNWAccessInitData()
 {
     NetworkAccessData.stopRequest = false;
+    NetworkAccessData.serverStarted = false;
+    NetworkAccessData.serverExited = false;
     NetworkAccessData.controlCommandTriggerMutex = false;
     NetworkAccessData.controlCommandDone = false;
     NetworkAccessData.stateTriggerMutex = false;
@@ -197,11 +202,40 @@ bool	S9xNWAccessStart()
 #ifdef __WIN32__
     uintptr_t thread;
     thread = _beginthread(S9xNWAServerLoop, 0, NULL);
-#elif defined(SNES9X_GTK)
-    GThread* thread = g_thread_new(NULL, GThreadServerStart, NULL);
-#endif
     NetworkAccessData.thread = thread;
     return (thread != (THREAD_TYPE)(~0));
+#elif defined(SNES9X_GTK)
+    GThread* thread = g_thread_new(NULL, GThreadServerStart, NULL);
+    NetworkAccessData.thread = thread;
+    return (thread != (THREAD_TYPE)(~0));
+#elif defined(__APPLE__)
+    try
+    {
+        NetworkAccessData.thread = std::thread(S9xNWAServerLoop, nullptr);
+    }
+    catch (const std::system_error& error)
+    {
+        fprintf(stderr, "Unable to start network access server thread: %s\n", error.what());
+        return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!NetworkAccessData.serverStarted && !NetworkAccessData.serverExited &&
+           std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    if (!NetworkAccessData.serverStarted)
+    {
+        NetworkAccessData.stopRequest = true;
+        if (NetworkAccessData.thread.joinable())
+            NetworkAccessData.thread.join();
+        return false;
+    }
+
+    return true;
+#endif
 }
 
 bool	S9xNWAccessStop()
@@ -212,6 +246,9 @@ bool	S9xNWAccessStop()
 #elif defined(SNES9X_GTK)
     g_thread_join(NetworkAccessData.thread);
     g_thread_unref(NetworkAccessData.thread);
+#elif defined(__APPLE__)
+    if (NetworkAccessData.thread.joinable())
+        NetworkAccessData.thread.join();
 #endif
     return true;
 }
@@ -221,11 +258,15 @@ void	S9xNWAServerLoop(void *)
 {
     fprintf(stdout, "Starting generic server\n");
     generic_poll_server_start(50);
+#ifdef __APPLE__
+    NetworkAccessData.serverExited = true;
+#endif
 }
 
 bool EmuNWAccessServerStarted(int port)
 {
     fprintf(stdout, "NetworkAccess started on port %d\n", port);
+    NetworkAccessData.serverStarted = true;
     const char *animals[] = {"Pony", "Goose", "Squirrel", "Chicken", "Horse", "Duck", "Cat", "Dog", "Sliver"};
     const char *emotions[] = {"Angry", "Smiling", "Happy", "Obsessed", "Hungry", "Special", "Drunk"};
 
@@ -237,6 +278,7 @@ bool EmuNWAccessServerStarted(int port)
     unsigned int a_i = rand() % 9;
     unsigned int e_i = rand() % 7;
     unsigned int size = strlen(animals[a_i]) + strlen(emotions[e_i]) + 2;
+    free(NetworkAccessData.id);
     NetworkAccessData.id = (char*) malloc(size);
     snprintf(NetworkAccessData.id, size, "%s %s", emotions[e_i], animals[a_i]);
     return false;
@@ -519,6 +561,7 @@ bool    EmuNWAccessBinaryBlockGotten(SOCKET socket, char* data, uint32_t size)
         return EmuNWAccessWriteToMemory(socket, data, size);
     if (gpsClient->current_command == bLOAD_STATE_FROM_NETWORK)
         return EmuNWAcessLoadNetworkState(socket, data, size);
+    return false;
 }
 
 static bool checkAGameIsLoaded(SOCKET socket)
@@ -993,6 +1036,7 @@ int64_t EmuNWAccessNetworkStateSave(SOCKET socket, char** args, int ac)
     NetworkAccessData.netStateDoneMutex = false;
     NetworkAccessData.netStateTriggerMutex = true;
     NetworkAccessData.netStateTriggerClient = socket;
+    return 0;
 }
 
 bool    EmuNWAcessLoadNetworkState(SOCKET socket, char* data, uint32_t size)

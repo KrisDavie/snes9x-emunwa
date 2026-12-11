@@ -61,6 +61,7 @@
 #import "mac-snes9x.h"
 #import "mac-stringtools.h"
 #import "mac-os.h"
+#import "emu-nwaccess/snes9x-nwaccess.h"
 
 #define	kRecentMenu_MAX		20
 
@@ -288,6 +289,33 @@ static bool8			pauseEmulation  = false,
 						frameAdvance    = false,
 						useMouse		= false;
 
+static NSTimer			*networkAccessLoopTimer = nil;
+
+static volatile bool8	menuPause       = false;
+static NSMutableArray	*emulationTasks = nil;
+static pthread_mutex_t	emulationTasksLock = PTHREAD_MUTEX_INITIALIZER;
+
+static void DrainEmulationTasks (void)
+{
+	for (;;)
+	{
+		void (^task)(void) = nil;
+
+		pthread_mutex_lock(&emulationTasksLock);
+		if (emulationTasks.count)
+		{
+			task = emulationTasks[0];
+			[emulationTasks removeObjectAtIndex:0];
+		}
+		pthread_mutex_unlock(&emulationTasksLock);
+
+		if (!task)
+			break;
+
+		task();
+	}
+}
+
 static int				frameCount      = 0;
 
 static bool8			frzselecting    = false;
@@ -303,6 +331,28 @@ static void ChangeTurboRate (int);
 static void UpdateFreezeDefrostScreen (int, CGImageRef, uint8 *, CGContextRef);
 static void * MacSnes9xThread (void *);
 static inline void EmulationLoop (void);
+
+void S9xSetPause(uint32 mask)
+{
+    (void)mask;
+    if (!pauseEmulation)
+    {
+        pauseEmulation = true;
+        [s9xView.emulationDelegate emulationPaused];
+        [s9xView updatePauseOverlay];
+    }
+}
+
+void S9xClearPause(uint32 mask)
+{
+    (void)mask;
+    if (pauseEmulation)
+    {
+        pauseEmulation = false;
+        [s9xView.emulationDelegate emulationResumed];
+        [s9xView updatePauseOverlay];
+    }
+}
 
 int main (int argc, const char *argv[])
 {
@@ -390,14 +440,15 @@ static inline void EmulationLoop (void)
         while (running)
         {
             ProcessInput();
+            DrainEmulationTasks();
 
-            if (!pauseEmulation)
+            if (!pauseEmulation && !menuPause)
             {
                 S9xMainLoop();
             }
             else
             {
-                if (frameAdvance)
+                if (frameAdvance && !menuPause)
                 {
                     macFrameSkip = 1;
                     skipFrames = 1;
@@ -2746,10 +2797,10 @@ const char * S9xStringInput (const char *s)
 	return (NULL);
 }
 
+static int	channel_enable = 255;
+
 void S9xToggleSoundChannel (int c)
 {
-    static int	channel_enable = 255;
-
 	if (c == 8)
 		channel_enable = 255;
     else
@@ -2927,13 +2978,6 @@ void QuitWithFatalError ( NSString *message)
 				break;
 		}
 	}
-	else
-	{
-		pauseEmulation = true;
-		[self.emulationDelegate emulationPaused];
-
-		[s9xView updatePauseOverlay];
-	}
 }
 
 - (void)mouseUp:(NSEvent *)event
@@ -3099,7 +3143,7 @@ void QuitWithFatalError ( NSString *message)
 
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
-    return !( running && !pauseEmulation);
+    return YES;
 }
 
 @end
@@ -3131,8 +3175,8 @@ void QuitWithFatalError ( NSString *message)
 	s9xView.translatesAutoresizingMaskIntoConstraints = NO;
 	s9xView.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
 	[s9xView addConstraint:[NSLayoutConstraint constraintWithItem:s9xView attribute:NSLayoutAttributeHeight relatedBy:NSLayoutRelationEqual toItem:s9xView attribute:NSLayoutAttributeWidth multiplier:(CGFloat)SNES_HEIGHT/(CGFloat)SNES_WIDTH constant:0.0]];
-	[s9xView addConstraint:[NSLayoutConstraint constraintWithItem:s9xView attribute:NSLayoutAttributeWidth relatedBy:NSLayoutRelationGreaterThanOrEqual toItem:nil attribute:NSLayoutAttributeNotAnAttribute multiplier:1.0 constant:SNES_WIDTH * 2.0]];
-	[s9xView addConstraint:[NSLayoutConstraint constraintWithItem:s9xView attribute:NSLayoutAttributeHeight relatedBy:NSLayoutRelationGreaterThanOrEqual toItem:nil attribute:NSLayoutAttributeNotAnAttribute multiplier:1.0 constant:SNES_HEIGHT * 2.0]];
+	[s9xView addConstraint:[NSLayoutConstraint constraintWithItem:s9xView attribute:NSLayoutAttributeWidth relatedBy:NSLayoutRelationGreaterThanOrEqual toItem:nil attribute:NSLayoutAttributeNotAnAttribute multiplier:1.0 constant:SNES_WIDTH * 1.0]];
+	[s9xView addConstraint:[NSLayoutConstraint constraintWithItem:s9xView attribute:NSLayoutAttributeHeight relatedBy:NSLayoutRelationGreaterThanOrEqual toItem:nil attribute:NSLayoutAttributeNotAnAttribute multiplier:1.0 constant:SNES_HEIGHT * 1.0]];
 	s9xView.device = MTLCreateSystemDefaultDevice();
 	s9xView.emulationDelegate = self;
 	S9xInitDisplay(NULL, NULL);
@@ -3168,16 +3212,26 @@ void QuitWithFatalError ( NSString *message)
 
 - (void)softwareReset
 {
-	SNES9X_SoftReset();
-	SNES9X_Go();
+	[self performOnEmulationThread:^{
+		S9xMovieUpdateOnReset();
+		if (S9xMoviePlaying())
+			S9xMovieStop(TRUE);
+		SNES9X_SoftReset();
+		SNES9X_Go();
+	}];
 	[self resume];
 }
 
 
 - (void)hardwareReset
 {
-	SNES9X_Reset();
-	SNES9X_Go();
+	[self performOnEmulationThread:^{
+		S9xMovieUpdateOnReset();
+		if (S9xMoviePlaying())
+			S9xMovieStop(TRUE);
+		SNES9X_Reset();
+		SNES9X_Go();
+	}];
 	[self resume];
 }
 
@@ -3189,6 +3243,39 @@ void QuitWithFatalError ( NSString *message)
 - (BOOL)isPaused
 {
     return running && pauseEmulation;
+}
+
+- (BOOL)isNetworkAccessEnabled
+{
+    return Settings.NWAccess;
+}
+
+- (BOOL)setNetworkAccessEnabled:(BOOL)enabled
+{
+    if (Settings.NWAccess == enabled)
+        return YES;
+
+    if (enabled)
+    {
+        if (!S9xNWAccessStart())
+            return NO;
+
+        networkAccessLoopTimer = [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer)
+        {
+            (void)timer;
+            S9xNWAGuiLoop();
+        }];
+        Settings.NWAccess = true;
+    }
+    else
+    {
+        S9xNWAccessStop();
+        [networkAccessLoopTimer invalidate];
+        networkAccessLoopTimer = nil;
+        Settings.NWAccess = false;
+    }
+
+    return YES;
 }
 
 - (void)pause
@@ -3385,6 +3472,168 @@ void QuitWithFatalError ( NSString *message)
 	}
 
 	return NO;
+}
+
+- (void)performOnEmulationThread:(void (^)(void))task
+{
+	if (!emulationTasks)
+		emulationTasks = [NSMutableArray new];
+
+	pthread_mutex_lock(&emulationTasksLock);
+	[emulationTasks addObject:[task copy]];
+	pthread_mutex_unlock(&emulationTasksLock);
+}
+
+- (void)setMenuPaused:(BOOL)paused
+{
+	menuPause = paused;
+}
+
+- (BOOL)isMenuPaused
+{
+	return menuPause;
+}
+
+- (int)soundChannelMask
+{
+	return channel_enable;
+}
+
+- (void)toggleSoundChannel:(int)channel
+{
+	[self performOnEmulationThread:^{
+		S9xToggleSoundChannel(channel);
+	}];
+}
+
+- (BOOL)displayPressedKeys
+{
+	return Settings.DisplayPressedKeys;
+}
+
+- (void)setDisplayPressedKeys:(BOOL)flag
+{
+	Settings.DisplayPressedKeys = flag ? 2 : 0;
+}
+
+- (BOOL)showFPS
+{
+	return Settings.DisplayFrameRate;
+}
+
+- (void)setMuted:(BOOL)muted
+{
+	MacSetSoundMute(muted);
+}
+
+- (void)saveStateToSlot:(int)slot
+{
+	if (!running)
+		return;
+
+	[self performOnEmulationThread:^{
+		std::string filename = (slot < 0) ? S9xGetFilename(".oops", SNAPSHOT_DIR) : std::string(S9xGetFreezeFilename(slot));
+		if (S9xFreezeGame(filename.c_str()))
+			S9xMessage(S9X_INFO, S9X_FREEZE_FILE_INFO, "Saved state");
+	}];
+}
+
+- (void)loadStateFromSlot:(int)slot
+{
+	if (!running)
+		return;
+
+	[self performOnEmulationThread:^{
+		std::string filename = (slot < 0) ? S9xGetFilename(".oops", SNAPSHOT_DIR) : std::string(S9xGetFreezeFilename(slot));
+		if (!S9xUnfreezeGame(filename.c_str()))
+			S9xMessage(S9X_ERROR, S9X_FREEZE_FILE_INFO, "Unable to load state");
+	}];
+}
+
+- (void)saveStateToURL:(NSURL *)url
+{
+	std::string filename = url.path.UTF8String;
+	[self performOnEmulationThread:^{
+		S9xFreezeGame(filename.c_str());
+	}];
+}
+
+- (void)loadStateFromURL:(NSURL *)url
+{
+	std::string filename = url.path.UTF8String;
+	[self performOnEmulationThread:^{
+		if (!S9xUnfreezeGame(filename.c_str()))
+			S9xMessage(S9X_ERROR, S9X_FREEZE_FILE_INFO, "Unable to load state");
+	}];
+}
+
+- (void)takeScreenshot
+{
+	[self performOnEmulationThread:^{
+		Settings.TakeScreenshot = true;
+	}];
+}
+
+- (void)saveSPC
+{
+	[self performOnEmulationThread:^{
+		S9xDumpSPCSnapshot();
+	}];
+}
+
+- (void)saveSRAM
+{
+	[self performOnEmulationThread:^{
+		Memory.SaveSRAM(S9xGetFilename(".srm", SRAM_DIR).c_str());
+	}];
+}
+
+- (NSString *)romInfo
+{
+	if (!cartOpen)
+		return nil;
+
+	return [NSString stringWithFormat:@"Name: %s\nCalculated size: %u KB\nChecksum: %04X\nCRC32: %08X\nRegion: %s\nFrame rate: %d fps",
+			Memory.ROMName, Memory.CalculatedSize / 1024, Memory.CalculatedChecksum, Memory.ROMCRC32,
+			Settings.PAL ? "PAL" : "NTSC", Settings.PAL ? 50 : 60];
+}
+
+- (void)playMovieFromURL:(NSURL *)url
+{
+	std::string filename = url.path.UTF8String;
+	[self performOnEmulationThread:^{
+		if (S9xMovieOpen(filename.c_str(), true) != SUCCESS)
+			S9xMessage(S9X_ERROR, 0, "Unable to play movie");
+	}];
+}
+
+- (void)recordMovieToURL:(NSURL *)url
+{
+	std::string filename = url.path.UTF8String;
+	[self performOnEmulationThread:^{
+		unlink(filename.c_str());
+		if (S9xMovieCreate(filename.c_str(), 1, MOVIE_OPT_FROM_RESET, L"", 0) != SUCCESS)
+			S9xMessage(S9X_ERROR, 0, "Unable to record movie");
+	}];
+}
+
+- (void)stopMovie
+{
+	[self performOnEmulationThread:^{
+		if (S9xMovieActive())
+			S9xMovieStop(FALSE);
+	}];
+}
+
+- (BOOL)movieActive
+{
+	return S9xMovieActive();
+}
+
+- (void)advanceFrame
+{
+	if (running && pauseEmulation)
+		frameAdvance = true;
 }
 
 - (void)setShowFPS:(BOOL)showFPS

@@ -162,11 +162,20 @@ static void SetAudioUnitSoundFormat (void)
 	err = AudioUnitSetProperty(aueffect ? cnvAU : outAU, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, sizeof(format));
 }
 
+static bool	macSoundMuted = false;
+
 static void SetAudioUnitVolume (void)
 {
 	OSStatus	err;
 
-	err = AudioUnitSetParameter(outAU, kAudioUnitParameterUnit_LinearGain, kAudioUnitScope_Output, 0, (float) macSoundVolume / 100.0f, 0);
+	err = AudioUnitSetParameter(outAU, kAudioUnitParameterUnit_LinearGain, kAudioUnitScope_Output, 0, macSoundMuted ? 0.0f : (float) macSoundVolume / 100.0f, 0);
+}
+
+void MacSetSoundMute (bool muted)
+{
+	macSoundMuted = muted;
+	if (outAU)
+		SetAudioUnitVolume();
 }
 
 static void StoreBufferFrameSize (void)

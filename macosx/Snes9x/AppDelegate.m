@@ -27,8 +27,13 @@
 NSWindowFrameAutosaveName const kMainWindowIdentifier = @"s9xMainWindow";
 NSWindowFrameAutosaveName const kCheatsWindowIdentifier = @"s9xCheatsWindow";
 NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderWindow";
+static NSString * const kNetworkAccessEnabledPref = @"EmulatorNetworkAccessEnabled";
+static NSString * const kPauseWhenInactivePref = @"PauseWhenInactive";
+static NSString * const kDisplayInputPref = @"DisplayInput";
+static NSString * const kMuteSoundPref = @"MuteSound";
 
 @interface AppDelegate () <S9xCheatFinderDelegate>
+@property (nonatomic, assign) BOOL pausedForInactivity;
 @end
 
 @implementation AppDelegate
@@ -47,7 +52,6 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
     gameWindow.title = @"Snes9x";
     gameWindow.frameAutosaveName = kMainWindowIdentifier;
     gameWindow.releasedWhenClosed = NO;
-    gameWindow.backgroundColor = NSColor.clearColor;
 
     if ( ![gameWindow setFrameUsingName:kMainWindowIdentifier] )
     {
@@ -62,9 +66,12 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
     }];
 
     [self resetWindow];
+    [self buildMenus];
+    [self observePauseNotifications];
 }
 
 - (void)applicationWillTerminate:(NSNotification *)aNotification {
+    [self.s9xEngine setNetworkAccessEnabled:NO];
     [self.s9xEngine quit];
 }
 
@@ -128,6 +135,10 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
         kAllowInvalidVRAMAccessPref : @(NO),
         kSeparateEchoBufferFromRAMPref : @(NO),
         kDisableSpriteLimitPref : @(NO),
+        kNetworkAccessEnabledPref : @(NO),
+        kPauseWhenInactivePref : @(YES),
+        kDisplayInputPref : @(NO),
+        kMuteSoundPref : @(NO),
     };
 
     [defaults registerDefaults:defaultSettings];
@@ -204,6 +215,16 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
     [self applyEmulationSettings];
 
     self.s9xEngine.cheatsEnabled = [defaults boolForKey:kEnableCheatsPref];
+
+    [self.s9xEngine setDisplayPressedKeys:[defaults boolForKey:kDisplayInputPref]];
+    [self.s9xEngine setMuted:[defaults boolForKey:kMuteSoundPref]];
+
+    if ([defaults boolForKey:kNetworkAccessEnabledPref] &&
+        ![self.s9xEngine setNetworkAccessEnabled:YES])
+    {
+        NSLog(@"Unable to start the emulator network access server.");
+        [defaults setBool:NO forKey:kNetworkAccessEnabledPref];
+    }
 
     [defaults synchronize];
 }
@@ -526,25 +547,64 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
 	SEL action = menuItem.action;
-	if (action == @selector(resume:) || action == @selector(softwareReset:) || action == @selector(hardwareReset:)) {
-		return [self.s9xEngine isRunning] && [self.s9xEngine isPaused];
-	}
-	else if (action == @selector(updateDeviceSetting:)) {
+	S9xEngine *engine = self.s9xEngine;
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	BOOL running = [engine isRunning];
+
+	if (action == @selector(updateDeviceSetting:)) {
 		menuItem.state = (self.deviceSetting == (S9xDeviceSetting)menuItem.tag) ? NSOnState : NSOffState;
 	}
-    else if (action == @selector(toggleCheats:))
-    {
-        if (self.s9xEngine.cheatsEnabled)
-        {
-            menuItem.title = NSLocalizedString(@"Disable Cheats", nil);
-        }
-        else
-        {
-            menuItem.title = NSLocalizedString(@"Enable Cheats", nil);
-        }
-    }
+	else if (action == @selector(toggleCheats:))
+	{
+		menuItem.title = engine.cheatsEnabled ? NSLocalizedString(@"Disable Cheats", nil) : NSLocalizedString(@"Enable Cheats", nil);
+	}
+	else if (action == @selector(toggleNetworkAccess:))
+	{
+		menuItem.state = [engine isNetworkAccessEnabled] ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(togglePause:))
+	{
+		menuItem.state = (running && [engine isPaused]) ? NSOnState : NSOffState;
+		return running;
+	}
+	else if (action == @selector(togglePauseWhenInactive:))
+	{
+		menuItem.state = [defaults boolForKey:kPauseWhenInactivePref] ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(toggleDisplayInput:))
+	{
+		menuItem.state = [engine displayPressedKeys] ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(toggleMute:))
+	{
+		menuItem.state = [defaults boolForKey:kMuteSoundPref] ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(toggleSoundChannel:))
+	{
+		menuItem.state = ([engine soundChannelMask] & (1 << menuItem.tag)) ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(toggleBilinear:))
+	{
+		menuItem.state = ([defaults integerForKey:kVideoModePref] == VIDEOMODE_SMOOTH) ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(toggleShowFPS:))
+	{
+		menuItem.state = [defaults boolForKey:kShowFPSPref] ? NSOnState : NSOffState;
+	}
+	else if (action == @selector(stopMovie:))
+	{
+		return running && [engine movieActive];
+	}
+	else if (action == @selector(resume:) || action == @selector(softwareReset:) || action == @selector(hardwareReset:) ||
+			 action == @selector(frameAdvance:) || action == @selector(saveStateToSlot:) || action == @selector(loadStateFromSlot:) ||
+			 action == @selector(saveStateToFile:) || action == @selector(loadStateFromFile:) || action == @selector(takeScreenshot:) ||
+			 action == @selector(saveSPC:) || action == @selector(saveSRAM:) || action == @selector(showROMInfo:) ||
+			 action == @selector(playMovie:) || action == @selector(recordMovie:))
+	{
+		return running;
+	}
 
-    return !self.isRunningEmulation;
+	return YES;
 }
 
 @dynamic isRunningEmulation;
@@ -677,6 +737,392 @@ NSWindowFrameAutosaveName const kCheatFinderWindowIdentifier = @"s9xCheatFinderW
 {
     self.s9xEngine.cheatsEnabled = !self.s9xEngine.cheatsEnabled;
     [NSUserDefaults.standardUserDefaults setBool:self.s9xEngine.cheatsEnabled forKey:kEnableCheatsPref];
+}
+
+- (IBAction)toggleNetworkAccess:(id)sender
+{
+    BOOL enabled = ![self.s9xEngine isNetworkAccessEnabled];
+    if (![self.s9xEngine setNetworkAccessEnabled:enabled])
+    {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = NSLocalizedString(@"Unable to Enable Network Access", nil);
+        alert.informativeText = NSLocalizedString(@"The network access server could not start. Check whether port 48879 is available.", nil);
+        [alert runModal];
+        return;
+    }
+
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kNetworkAccessEnabledPref];
+}
+
+#pragma mark - Menus
+
+- (NSMenuItem *)addItemToMenu:(NSMenu *)menu title:(NSString *)title action:(SEL)action tag:(NSInteger)tag key:(NSString *)key
+{
+	NSMenuItem *item = [menu addItemWithTitle:NSLocalizedString(title, nil) action:action keyEquivalent:key ?: @""];
+	item.tag = tag;
+	if (action != NULL)
+		item.target = self;
+	return item;
+}
+
+- (NSMenu *)addSubmenuTitled:(NSString *)title toMenu:(NSMenu *)menu
+{
+	NSMenuItem *item = [menu addItemWithTitle:NSLocalizedString(title, nil) action:nil keyEquivalent:@""];
+	NSMenu *submenu = [[NSMenu alloc] initWithTitle:NSLocalizedString(title, nil)];
+	item.submenu = submenu;
+	return submenu;
+}
+
+- (NSMenuItem *)topLevelItemTitled:(NSString *)title
+{
+	for (NSMenuItem *item in NSApp.mainMenu.itemArray)
+	{
+		if ([item.title isEqualToString:title])
+			return item;
+	}
+	return nil;
+}
+
+- (void)buildMenus
+{
+	NSMenu *mainMenu = NSApp.mainMenu;
+	NSMenuItem *oldEmulation = [self topLevelItemTitled:@"Emulation"];
+	NSMenuItem *oldCheats = [self topLevelItemTitled:@"Cheats"];
+	NSMenuItem *oldView = [self topLevelItemTitled:@"View"];
+	NSMenuItem *fileItem = [self topLevelItemTitled:@"File"];
+	NSMenuItem *windowItem = [self topLevelItemTitled:@"Window"];
+	NSMenuItem *editItem = [self topLevelItemTitled:@"Edit"];
+
+	if (!oldEmulation || !fileItem || !windowItem)
+		return;
+
+	NSMenuItem *controlsItem = nil;
+	for (NSMenuItem *item in oldEmulation.submenu.itemArray)
+	{
+		if ([item.title isEqualToString:@"Controls"])
+			controlsItem = item;
+	}
+	NSMenuItem *networkItem = nil;
+	for (NSMenuItem *item in oldEmulation.submenu.itemArray)
+	{
+		if (item.action == @selector(toggleNetworkAccess:))
+			networkItem = item;
+	}
+	NSMutableArray<NSMenuItem *> *cheatItems = [oldCheats.submenu.itemArray mutableCopy];
+
+	[controlsItem.menu removeItem:controlsItem];
+	[networkItem.menu removeItem:networkItem];
+	for (NSMenuItem *item in cheatItems)
+		[item.menu removeItem:item];
+
+	for (NSMenuItem *item in @[oldEmulation, oldCheats, oldView])
+	{
+		if (item)
+			[mainMenu removeItem:item];
+	}
+	if (editItem)
+		[mainMenu removeItem:editItem];
+
+	// File
+	NSMenu *file = fileItem.submenu;
+	NSMenuItem *closeItem = file.itemArray.lastObject;
+	[file removeItem:closeItem];
+	[file addItem:NSMenuItem.separatorItem];
+
+	NSMenu *save = [self addSubmenuTitled:@"Save Game Position" toMenu:file];
+	NSMenu *load = [self addSubmenuTitled:@"Load Game Position" toMenu:file];
+	for (int i = 0; i < 10; i++)
+	{
+		NSString *title = [NSString stringWithFormat:NSLocalizedString(@"Slot #%d", nil), i];
+		NSMenuItem *item = [save addItemWithTitle:title action:@selector(saveStateToSlot:) keyEquivalent:@""];
+		item.tag = i;
+		item.target = self;
+		item = [load addItemWithTitle:title action:@selector(loadStateFromSlot:) keyEquivalent:@""];
+		item.tag = i;
+		item.target = self;
+	}
+	[load addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:load title:@"Oops (Undo Last Load)" action:@selector(loadStateFromSlot:) tag:-1 key:nil];
+	[save addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:save title:@"Select File…" action:@selector(saveStateToFile:) tag:0 key:nil];
+	[self addItemToMenu:load title:@"Select File…" action:@selector(loadStateFromFile:) tag:0 key:nil];
+
+	NSMenu *other = [self addSubmenuTitled:@"Save Other" toMenu:file];
+	[self addItemToMenu:other title:@"Save SPC Data" action:@selector(saveSPC:) tag:0 key:nil];
+	[self addItemToMenu:other title:@"Save Screenshot" action:@selector(takeScreenshot:) tag:0 key:nil];
+	[self addItemToMenu:other title:@"Save S-RAM Data" action:@selector(saveSRAM:) tag:0 key:nil];
+
+	[file addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:file title:@"ROM Information…" action:@selector(showROMInfo:) tag:0 key:nil];
+	[file addItem:NSMenuItem.separatorItem];
+	NSMenu *movie = [self addSubmenuTitled:@"Movie" toMenu:file];
+	[self addItemToMenu:movie title:@"Play Movie…" action:@selector(playMovie:) tag:0 key:nil];
+	[self addItemToMenu:movie title:@"Record Movie…" action:@selector(recordMovie:) tag:0 key:nil];
+	[self addItemToMenu:movie title:@"Stop Movie" action:@selector(stopMovie:) tag:0 key:nil];
+	[file addItem:NSMenuItem.separatorItem];
+	[file addItem:closeItem];
+
+	// Emulation
+	NSMenu *emulation = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Emulation", nil)];
+	[self addItemToMenu:emulation title:@"Pause" action:@selector(togglePause:) tag:0 key:@"p"];
+	[self addItemToMenu:emulation title:@"Pause When Inactive" action:@selector(togglePauseWhenInactive:) tag:0 key:nil];
+	[self addItemToMenu:emulation title:@"Frame Advance" action:@selector(frameAdvance:) tag:0 key:@"."];
+	[emulation addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:emulation title:@"Software Reset" action:@selector(softwareReset:) tag:0 key:@"R"];
+	[self addItemToMenu:emulation title:@"Hardware Reset" action:@selector(hardwareReset:) tag:0 key:@"r"];
+	[emulation addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:emulation title:@"Settings…" action:@selector(openPreferencesWindow:) tag:0 key:nil];
+
+	// Input
+	NSMenu *input = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Input", nil)];
+	[self addItemToMenu:input title:@"Input Configuration…" action:@selector(openPreferencesWindow:) tag:0 key:nil];
+	[self addItemToMenu:input title:@"Show Input Display" action:@selector(toggleDisplayInput:) tag:0 key:nil];
+	[input addItem:NSMenuItem.separatorItem];
+	if (controlsItem)
+	{
+		controlsItem.title = NSLocalizedString(@"Controller", nil);
+		[input addItem:controlsItem];
+	}
+
+	// Sound
+	NSMenu *sound = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Sound", nil)];
+	[self addItemToMenu:sound title:@"Mute" action:@selector(toggleMute:) tag:0 key:nil];
+	NSMenu *channels = [self addSubmenuTitled:@"Channels" toMenu:sound];
+	for (int i = 0; i < 8; i++)
+		[self addItemToMenu:channels title:[NSString stringWithFormat:@"Channel %d", i + 1] action:@selector(toggleSoundChannel:) tag:i key:nil];
+	[channels addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:channels title:@"Enable All" action:@selector(enableAllSoundChannels:) tag:8 key:nil];
+	[sound addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:sound title:@"Settings…" action:@selector(openPreferencesWindow:) tag:0 key:nil];
+
+	// Video
+	NSMenu *video = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Video", nil)];
+	NSMenuItem *fullScreen = [video addItemWithTitle:NSLocalizedString(@"Full Screen", nil) action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+	fullScreen.target = nil;
+	NSMenu *sizes = [self addSubmenuTitled:@"Window Size" toMenu:video];
+	for (int i = 1; i <= 10; i++)
+		[self addItemToMenu:sizes title:[NSString stringWithFormat:@"%dx", i] action:@selector(setWindowSize:) tag:i key:i <= 9 ? [NSString stringWithFormat:@"%d", i] : nil];
+	[video addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:video title:@"Bilinear Filtering" action:@selector(toggleBilinear:) tag:0 key:nil];
+	[self addItemToMenu:video title:@"Show Frame Rate" action:@selector(toggleShowFPS:) tag:0 key:nil];
+	[video addItem:NSMenuItem.separatorItem];
+	[self addItemToMenu:video title:@"Display Configuration…" action:@selector(openPreferencesWindow:) tag:0 key:nil];
+
+	// Cheat
+	NSMenu *cheat = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Cheat", nil)];
+	for (NSMenuItem *item in cheatItems)
+		[cheat addItem:item];
+
+	// Netplay
+	NSMenu *netplay = [[NSMenu alloc] initWithTitle:NSLocalizedString(@"Netplay", nil)];
+	if (networkItem)
+		[netplay addItem:networkItem];
+
+	NSInteger index = [mainMenu indexOfItem:windowItem];
+	for (NSMenu *menu in @[emulation, input, sound, video, cheat, netplay])
+	{
+		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:menu.title action:nil keyEquivalent:@""];
+		item.submenu = menu;
+		[mainMenu insertItem:item atIndex:index++];
+	}
+	if (editItem)
+		[mainMenu insertItem:editItem atIndex:index];
+}
+
+- (void)observePauseNotifications
+{
+	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+	__weak AppDelegate *weakSelf = self;
+
+	[center addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note)
+	{
+		if (note.object == NSApp.mainMenu)
+			[weakSelf.s9xEngine setMenuPaused:YES];
+	}];
+	[center addObserverForName:NSMenuDidEndTrackingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note)
+	{
+		if (note.object == NSApp.mainMenu)
+			[weakSelf.s9xEngine setMenuPaused:NO];
+	}];
+
+	[center addObserverForName:NSWindowDidResignKeyNotification object:self.gameWindow queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note)
+	{
+		AppDelegate *strongSelf = weakSelf;
+		if (strongSelf == nil || ![NSUserDefaults.standardUserDefaults boolForKey:kPauseWhenInactivePref])
+			return;
+
+		if ([strongSelf.s9xEngine isRunning] && ![strongSelf.s9xEngine isPaused])
+		{
+			strongSelf.pausedForInactivity = YES;
+			[strongSelf.s9xEngine pause];
+		}
+	}];
+	[center addObserverForName:NSWindowDidBecomeKeyNotification object:self.gameWindow queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note)
+	{
+		AppDelegate *strongSelf = weakSelf;
+		if (strongSelf != nil && strongSelf.pausedForInactivity)
+		{
+			strongSelf.pausedForInactivity = NO;
+			[strongSelf.s9xEngine resume];
+		}
+	}];
+}
+
+- (void)withEmulationPaused:(void (^)(void))block
+{
+	[self.s9xEngine setMenuPaused:YES];
+	block();
+	[self.s9xEngine setMenuPaused:NO];
+}
+
+- (IBAction)togglePause:(id)sender
+{
+	self.pausedForInactivity = NO;
+	if ([self.s9xEngine isPaused])
+		[self.s9xEngine resume];
+	else
+		[self.s9xEngine pause];
+}
+
+- (IBAction)frameAdvance:(id)sender
+{
+	self.pausedForInactivity = NO;
+	if (![self.s9xEngine isPaused])
+		[self.s9xEngine pause];
+	[self.s9xEngine advanceFrame];
+}
+
+- (IBAction)togglePauseWhenInactive:(id)sender
+{
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	[defaults setBool:![defaults boolForKey:kPauseWhenInactivePref] forKey:kPauseWhenInactivePref];
+}
+
+- (IBAction)toggleDisplayInput:(id)sender
+{
+	BOOL enabled = ![self.s9xEngine displayPressedKeys];
+	[self.s9xEngine setDisplayPressedKeys:enabled];
+	[NSUserDefaults.standardUserDefaults setBool:enabled forKey:kDisplayInputPref];
+}
+
+- (IBAction)toggleMute:(id)sender
+{
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	BOOL muted = ![defaults boolForKey:kMuteSoundPref];
+	[defaults setBool:muted forKey:kMuteSoundPref];
+	[self.s9xEngine setMuted:muted];
+}
+
+- (IBAction)toggleSoundChannel:(id)sender
+{
+	[self.s9xEngine toggleSoundChannel:(int)[sender tag]];
+}
+
+- (IBAction)enableAllSoundChannels:(id)sender
+{
+	[self.s9xEngine toggleSoundChannel:8];
+}
+
+- (IBAction)toggleBilinear:(id)sender
+{
+	BOOL smooth = [NSUserDefaults.standardUserDefaults integerForKey:kVideoModePref] != VIDEOMODE_SMOOTH;
+	[self setVideoMode:smooth ? VIDEOMODE_SMOOTH : VIDEOMODE_BLOCKY];
+}
+
+- (IBAction)toggleShowFPS:(id)sender
+{
+	[self setShowFPS:![NSUserDefaults.standardUserDefaults boolForKey:kShowFPSPref]];
+}
+
+- (IBAction)setWindowSize:(id)sender
+{
+	if (self.gameWindow.styleMask & NSWindowStyleMaskFullScreen)
+		return;
+
+	NSInteger factor = [sender tag];
+	[self.gameWindow setContentSize:NSMakeSize(256 * factor, 224 * factor)];
+}
+
+- (IBAction)saveStateToSlot:(id)sender
+{
+	[self.s9xEngine saveStateToSlot:(int)[sender tag]];
+}
+
+- (IBAction)loadStateFromSlot:(id)sender
+{
+	[self.s9xEngine loadStateFromSlot:(int)[sender tag]];
+}
+
+- (IBAction)saveStateToFile:(id)sender
+{
+	[self withEmulationPaused:^{
+		NSSavePanel *panel = [NSSavePanel savePanel];
+		panel.nameFieldStringValue = @"state.frz";
+		if ([panel runModal] == NSModalResponseOK)
+			[self.s9xEngine saveStateToURL:panel.URL];
+	}];
+}
+
+- (IBAction)loadStateFromFile:(id)sender
+{
+	[self withEmulationPaused:^{
+		NSOpenPanel *panel = [NSOpenPanel openPanel];
+		if ([panel runModal] == NSModalResponseOK)
+			[self.s9xEngine loadStateFromURL:panel.URL];
+	}];
+}
+
+- (IBAction)takeScreenshot:(id)sender
+{
+	[self.s9xEngine takeScreenshot];
+}
+
+- (IBAction)saveSPC:(id)sender
+{
+	[self.s9xEngine saveSPC];
+}
+
+- (IBAction)saveSRAM:(id)sender
+{
+	[self.s9xEngine saveSRAM];
+}
+
+- (IBAction)showROMInfo:(id)sender
+{
+	NSString *info = [self.s9xEngine romInfo];
+	if (info == nil)
+		return;
+
+	[self withEmulationPaused:^{
+		NSAlert *alert = [NSAlert new];
+		alert.messageText = NSLocalizedString(@"ROM Information", nil);
+		alert.informativeText = info;
+		[alert runModal];
+	}];
+}
+
+- (IBAction)playMovie:(id)sender
+{
+	[self withEmulationPaused:^{
+		NSOpenPanel *panel = [NSOpenPanel openPanel];
+		if ([panel runModal] == NSModalResponseOK)
+			[self.s9xEngine playMovieFromURL:panel.URL];
+	}];
+}
+
+- (IBAction)recordMovie:(id)sender
+{
+	[self withEmulationPaused:^{
+		NSSavePanel *panel = [NSSavePanel savePanel];
+		panel.nameFieldStringValue = @"movie.smv";
+		if ([panel runModal] == NSModalResponseOK)
+			[self.s9xEngine recordMovieToURL:panel.URL];
+	}];
+}
+
+- (IBAction)stopMovie:(id)sender
+{
+	[self.s9xEngine stopMovie];
 }
 
 - (IBAction)openCheatFinderWindow:(id)sender

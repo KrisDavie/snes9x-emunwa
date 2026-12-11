@@ -341,6 +341,13 @@
                                 </connections>
                             </menuItem>
                             <menuItem isSeparatorItem="YES" id="YAv-y2-CdP"/>
+                            <menuItem title="Enable Network Access" id="W1x-N2A-4kP">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="toggleNetworkAccess:" target="-1" id="gV6-xS-8pR"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem isSeparatorItem="YES" id="N4c-R8-xYq"/>
                             <menuItem title="Controls" id="2xu-Kh-K2Q">
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <menu key="submenu" id="Scs-jj-0pz">

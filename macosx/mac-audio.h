@@ -29,5 +29,6 @@ void DeinitMacSound (void);
 void MacStartSound (void);
 void MacStopSound (void);
 void ConfigureSoundEffects (void);
+void MacSetSoundMute (bool muted);
 
 #endif

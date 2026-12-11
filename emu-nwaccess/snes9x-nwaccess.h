@@ -13,6 +13,9 @@
     #include <glib.h>
     #include "gtk_s9xwindow.h"
     typedef  GThread* THREAD_TYPE;
+#elif defined(__APPLE__)
+    #include <thread>
+    typedef std::thread THREAD_TYPE;
 #endif
 
 const int NWACCESS_START_PORT = 68500;
@@ -43,6 +46,8 @@ struct NetworkAccessClient {
 
 struct NetworkAccessInfos {
     bool            initalized = false;
+    std::atomic_bool serverStarted;
+    std::atomic_bool serverExited;
     SOCKET          serverSocket;
     unsigned int    listenPort;
     struct NetworkAccessClient	clients[5];

@@ -204,6 +204,29 @@ extern id<S9xInputDelegate> inputDelegate;
 
 - (void)recreateS9xView;
 
+- (void)performOnEmulationThread:(void (^)(void))task;
+- (void)setMenuPaused:(BOOL)paused;
+- (BOOL)isMenuPaused;
+- (void)advanceFrame;
+- (int)soundChannelMask;
+- (void)toggleSoundChannel:(int)channel;
+- (BOOL)displayPressedKeys;
+- (void)setDisplayPressedKeys:(BOOL)flag;
+- (BOOL)showFPS;
+- (void)setMuted:(BOOL)muted;
+- (void)saveStateToSlot:(int)slot;
+- (void)loadStateFromSlot:(int)slot;
+- (void)saveStateToURL:(NSURL *)url;
+- (void)loadStateFromURL:(NSURL *)url;
+- (void)takeScreenshot;
+- (void)saveSPC;
+- (void)saveSRAM;
+- (NSString *)romInfo;
+- (void)playMovieFromURL:(NSURL *)url;
+- (void)recordMovieToURL:(NSURL *)url;
+- (void)stopMovie;
+- (BOOL)movieActive;
+
 - (void)start;
 - (void)stop;
 - (void)softwareReset;
@@ -211,6 +234,8 @@ extern id<S9xInputDelegate> inputDelegate;
 
 - (BOOL)isRunning;
 - (BOOL)isPaused;
+- (BOOL)isNetworkAccessEnabled;
+- (BOOL)setNetworkAccessEnabled:(BOOL)enabled;
 - (void)pause;
 - (void)quit;
 - (void)resume;
